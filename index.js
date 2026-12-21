@@ -52,10 +52,20 @@ wss.on('connection', (ws) => {
       } else return ws.close();
       const payload = buf.subarray(off);
 
-      const tcp = net.connect(port, host, () => {
+      // Buffer anything the client sends before the target TCP connection is up.
+      // Clash Meta sends the VLESS header alone, then the TLS ClientHello as the
+      // next WebSocket message immediately after; registering the message
+      // handler only inside the connect callback silently dropped that data.
+      const pending = [];
+      let tcpReady = false;
+      const tcp = net.connect(port, host);
+      ws.on('message', (m) => { if (tcpReady) tcp.write(m); else pending.push(m); });
+      tcp.on('connect', () => {
         ws.send(Buffer.from([buf[0], 0])); // VLESS response header
         if (payload.length) tcp.write(payload);
-        ws.on('message', (m) => tcp.write(m));
+        for (const m of pending) tcp.write(m);
+        pending.length = 0;
+        tcpReady = true;
         tcp.on('data', (d) => { if (ws.readyState === 1) ws.send(d); });
       });
       tcp.on('error', () => ws.close());
